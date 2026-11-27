@@ -1,12 +1,4 @@
-import {
-  BadRequestException,
-  ConflictException,
-  ForbiddenException,
-  Injectable,
-  Logger,
-  NotFoundException,
-  ServiceUnavailableException,
-} from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, Injectable, Logger, NotFoundException, ServiceUnavailableException, } from '@nestjs/common';
 import { SalesRepository } from './repositories/sales.repository';
 import { buildDashboard } from './dashboard';
 import { SaleStatus } from './enums/sale-status.enum';
@@ -97,7 +89,7 @@ export class SalesService {
     private readonly ticketNotifications: TicketNotificationService,
     private readonly config: ConfigService,
     private readonly jwt: JwtService,
-  ) {}
+  ) { }
 
   private parseMoney(v: unknown): number {
     const n = Number(String(v ?? '').replace(/,/g, '').replace(/[^0-9.-]/g, ''));
@@ -1275,7 +1267,15 @@ export class SalesService {
 
     const request = parseCorrectionRequest(sale.correctionRequest);
     const requested = expandCorrectionDocumentKeys(request.fields);
-    const fileTargets = correctionFileTargets(requested);
+    const fileTargets = correctionFileTargets(requested).map((target) => {
+      if (
+        target.saveKey === 'documentos.comprobanteTransferencia' &&
+        (sale.formaPago || '').trim().toUpperCase() === 'EFECTIVO'
+      ) {
+        return { ...target, label: 'Comprobante de pago' };
+      }
+      return target;
+    });
     if (!requested.length) {
       throw new BadRequestException('No hay archivos marcados para corregir');
     }
@@ -1358,9 +1358,9 @@ export class SalesService {
         String(sale.frecuencia || '')
           .trim()
           .toUpperCase() !==
-          String(pago.frecuencia || '')
-            .trim()
-            .toUpperCase();
+        String(pago.frecuencia || '')
+          .trim()
+          .toUpperCase();
       const finance = recomputeCorrectionFinance({
         precioPlan: plan.precioPlan || pago.precioPlan,
         descuentoPct: pago.promocionDescuento,
@@ -1380,21 +1380,21 @@ export class SalesService {
         next: string;
         money: boolean;
       }> = [
-        {
-          key: 'pago.saldo',
-          label: 'Pago · Saldo',
-          previous: before.saldo,
-          next: finance.saldo,
-          money: true,
-        },
-        {
-          key: 'pago.importeCadaPago',
-          label: 'Pago · Importe de cada pago',
-          previous: before.cuota,
-          next: finance.importeCadaPago,
-          money: true,
-        },
-      ];
+          {
+            key: 'pago.saldo',
+            label: 'Pago · Saldo',
+            previous: before.saldo,
+            next: finance.saldo,
+            money: true,
+          },
+          {
+            key: 'pago.importeCadaPago',
+            label: 'Pago · Importe de cada pago',
+            previous: before.cuota,
+            next: finance.importeCadaPago,
+            money: true,
+          },
+        ];
       if (frequencyChanged) {
         derived.push({
           key: 'pago.diasEspecificosPago',
@@ -1591,7 +1591,7 @@ export class SalesService {
       : SaleStatus.PENDING_VALIDATION;
     const returnStatus =
       next === SaleStatus.PENDING_CORRECTION ||
-      next === SaleStatus.PENDING_CORRECTION_REVIEW
+        next === SaleStatus.PENDING_CORRECTION_REVIEW
         ? SaleStatus.PENDING_VALIDATION
         : next;
     const backupStatus = sale.status;
@@ -2682,47 +2682,47 @@ export class SalesService {
       fileName: string;
       attachment?: { name?: string; mime?: string; dataBase64?: string } | null;
     }> = [
-      {
-        kind: DocumentKind.CARATULA,
-        fileName: `${sale.id}-Caratula.pdf`,
-        attachment: dto.caratulaPdf,
-      },
-      {
-        kind: DocumentKind.CARTA_FACTURA,
-        fileName: `${sale.id}-CartaRequerimientoFactura.pdf`,
-        attachment: dto.cartaFacturaPdf,
-      },
-      {
-        kind: DocumentKind.CARTA_NO_FACTURA,
-        fileName: `${sale.id}-ConsentimientoNoFactura.pdf`,
-        attachment: dto.cartaNoFacturaPdf,
-      },
-      {
-        kind: DocumentKind.CARTA_EXCLUSIONES,
-        fileName: `${sale.id}-CartaAceptacionExclusiones.pdf`,
-        attachment: dto.cartaExclusionesPdf,
-      },
-      {
-        kind: DocumentKind.REGLAMENTO_PARQUE,
-        fileName: `${sale.id}-ReglamentoParque.pdf`,
-        attachment: dto.reglamentoParquePdf,
-      },
-      {
-        kind: DocumentKind.REGLAMENTO_FOLLETO,
-        fileName: `${sale.id}-ReglamentoParqueFolleto.pdf`,
-        attachment: dto.reglamentoParqueFolletoPdf,
-      },
-      {
-        kind: DocumentKind.CARTA_AUTORIZACION,
-        fileName: `${sale.id}-CartaAutorizacionCargoAutomatico.pdf`,
-        attachment: dto.cartaAutorizacionPdf,
-      },
-      {
-        kind: DocumentKind.CARTA_NOMINA,
-        fileName: `${sale.id}-CartaConsentimientoNomina.pdf`,
-        attachment: dto.cartaNominaPdf,
-      },
-    ];
+        {
+          kind: DocumentKind.CARATULA,
+          fileName: `${sale.id}-Caratula.pdf`,
+          attachment: dto.caratulaPdf,
+        },
+        {
+          kind: DocumentKind.CARTA_FACTURA,
+          fileName: `${sale.id}-CartaRequerimientoFactura.pdf`,
+          attachment: dto.cartaFacturaPdf,
+        },
+        {
+          kind: DocumentKind.CARTA_NO_FACTURA,
+          fileName: `${sale.id}-ConsentimientoNoFactura.pdf`,
+          attachment: dto.cartaNoFacturaPdf,
+        },
+        {
+          kind: DocumentKind.CARTA_EXCLUSIONES,
+          fileName: `${sale.id}-CartaAceptacionExclusiones.pdf`,
+          attachment: dto.cartaExclusionesPdf,
+        },
+        {
+          kind: DocumentKind.REGLAMENTO_PARQUE,
+          fileName: `${sale.id}-ReglamentoParque.pdf`,
+          attachment: dto.reglamentoParquePdf,
+        },
+        {
+          kind: DocumentKind.REGLAMENTO_FOLLETO,
+          fileName: `${sale.id}-ReglamentoParqueFolleto.pdf`,
+          attachment: dto.reglamentoParqueFolletoPdf,
+        },
+        {
+          kind: DocumentKind.CARTA_AUTORIZACION,
+          fileName: `${sale.id}-CartaAutorizacionCargoAutomatico.pdf`,
+          attachment: dto.cartaAutorizacionPdf,
+        },
+        {
+          kind: DocumentKind.CARTA_NOMINA,
+          fileName: `${sale.id}-CartaConsentimientoNomina.pdf`,
+          attachment: dto.cartaNominaPdf,
+        },
+      ];
     for (const item of singles) {
       await this.putSignDocument(
         sale,
@@ -2946,47 +2946,47 @@ export class SalesService {
       fileName: string;
       attachment?: { name?: string; mime?: string; dataBase64?: string } | null;
     }> = [
-      {
-        kind: DocumentKind.CARATULA,
-        fileName: `${sale.id}-Caratula.pdf`,
-        attachment: dto.caratulaPdf,
-      },
-      {
-        kind: DocumentKind.CARTA_FACTURA,
-        fileName: `${sale.id}-CartaRequerimientoFactura.pdf`,
-        attachment: dto.cartaFacturaPdf,
-      },
-      {
-        kind: DocumentKind.CARTA_NO_FACTURA,
-        fileName: `${sale.id}-ConsentimientoNoFactura.pdf`,
-        attachment: dto.cartaNoFacturaPdf,
-      },
-      {
-        kind: DocumentKind.CARTA_EXCLUSIONES,
-        fileName: `${sale.id}-CartaAceptacionExclusiones.pdf`,
-        attachment: dto.cartaExclusionesPdf,
-      },
-      {
-        kind: DocumentKind.REGLAMENTO_PARQUE,
-        fileName: `${sale.id}-ReglamentoParque.pdf`,
-        attachment: dto.reglamentoParquePdf,
-      },
-      {
-        kind: DocumentKind.REGLAMENTO_FOLLETO,
-        fileName: `${sale.id}-ReglamentoParqueFolleto.pdf`,
-        attachment: dto.reglamentoParqueFolletoPdf,
-      },
-      {
-        kind: DocumentKind.CARTA_AUTORIZACION,
-        fileName: `${sale.id}-CartaAutorizacionCargoAutomatico.pdf`,
-        attachment: dto.cartaAutorizacionPdf,
-      },
-      {
-        kind: DocumentKind.CARTA_NOMINA,
-        fileName: `${sale.id}-CartaConsentimientoNomina.pdf`,
-        attachment: dto.cartaNominaPdf,
-      },
-    ];
+        {
+          kind: DocumentKind.CARATULA,
+          fileName: `${sale.id}-Caratula.pdf`,
+          attachment: dto.caratulaPdf,
+        },
+        {
+          kind: DocumentKind.CARTA_FACTURA,
+          fileName: `${sale.id}-CartaRequerimientoFactura.pdf`,
+          attachment: dto.cartaFacturaPdf,
+        },
+        {
+          kind: DocumentKind.CARTA_NO_FACTURA,
+          fileName: `${sale.id}-ConsentimientoNoFactura.pdf`,
+          attachment: dto.cartaNoFacturaPdf,
+        },
+        {
+          kind: DocumentKind.CARTA_EXCLUSIONES,
+          fileName: `${sale.id}-CartaAceptacionExclusiones.pdf`,
+          attachment: dto.cartaExclusionesPdf,
+        },
+        {
+          kind: DocumentKind.REGLAMENTO_PARQUE,
+          fileName: `${sale.id}-ReglamentoParque.pdf`,
+          attachment: dto.reglamentoParquePdf,
+        },
+        {
+          kind: DocumentKind.REGLAMENTO_FOLLETO,
+          fileName: `${sale.id}-ReglamentoParqueFolleto.pdf`,
+          attachment: dto.reglamentoParqueFolletoPdf,
+        },
+        {
+          kind: DocumentKind.CARTA_AUTORIZACION,
+          fileName: `${sale.id}-CartaAutorizacionCargoAutomatico.pdf`,
+          attachment: dto.cartaAutorizacionPdf,
+        },
+        {
+          kind: DocumentKind.CARTA_NOMINA,
+          fileName: `${sale.id}-CartaConsentimientoNomina.pdf`,
+          attachment: dto.cartaNominaPdf,
+        },
+      ];
     for (const item of singles) {
       await this.putSignDocument(
         sale,
@@ -3362,19 +3362,19 @@ export class SalesService {
           );
           const indexed = reconMatch
             ? {
-                kind: DocumentKind.CARTA_RECONOCIMIENTO,
-                index: Number(reconMatch[1]),
-              }
+              kind: DocumentKind.CARTA_RECONOCIMIENTO,
+              index: Number(reconMatch[1]),
+            }
             : noStationeryMatch
               ? {
-                  kind: DocumentKind.CARTA_NO_PAPELERIA,
-                  index: Number(noStationeryMatch[1]),
-                }
+                kind: DocumentKind.CARTA_NO_PAPELERIA,
+                index: Number(noStationeryMatch[1]),
+              }
               : cancellationMatch
                 ? {
-                    kind: DocumentKind.CARTA_CANCELACION,
-                    index: Number(cancellationMatch[1]),
-                  }
+                  kind: DocumentKind.CARTA_CANCELACION,
+                  index: Number(cancellationMatch[1]),
+                }
                 : null;
           if (indexed) {
             const indexedDocs = docs.filter((d) => d.kind === indexed.kind);
@@ -3395,16 +3395,16 @@ export class SalesService {
             doc.name = file.name;
             doc.mime =
               kind === DocumentKind.CARATULA ||
-              kind === DocumentKind.CARTA_FACTURA ||
-              kind === DocumentKind.CARTA_NO_FACTURA ||
-              kind === DocumentKind.CARTA_EXCLUSIONES ||
-              kind === DocumentKind.REGLAMENTO_PARQUE ||
-              kind === DocumentKind.REGLAMENTO_FOLLETO ||
-              kind === DocumentKind.CARTA_AUTORIZACION ||
-              kind === DocumentKind.CARTA_NOMINA ||
-              kind === DocumentKind.CARTA_RECONOCIMIENTO ||
-              kind === DocumentKind.TARJETA ||
-              kind === DocumentKind.INE
+                kind === DocumentKind.CARTA_FACTURA ||
+                kind === DocumentKind.CARTA_NO_FACTURA ||
+                kind === DocumentKind.CARTA_EXCLUSIONES ||
+                kind === DocumentKind.REGLAMENTO_PARQUE ||
+                kind === DocumentKind.REGLAMENTO_FOLLETO ||
+                kind === DocumentKind.CARTA_AUTORIZACION ||
+                kind === DocumentKind.CARTA_NOMINA ||
+                kind === DocumentKind.CARTA_RECONOCIMIENTO ||
+                kind === DocumentKind.TARJETA ||
+                kind === DocumentKind.INE
                 ? 'application/pdf'
                 : 'application/octet-stream';
             docs.push(doc);
