@@ -2056,7 +2056,7 @@ export class SalesService {
     return saleToPublic(saved);
   }
 
-  /** Finaliza captura → pendiente de pago (sin pago ni firma en el formulario). */
+  /** Finaliza captura. Nómina sin cobro va a firma; el resto, a pendiente de pago. */
   async finalizeCapture(
     id: number | null,
     user: AuthUserPayload,
@@ -2107,7 +2107,20 @@ export class SalesService {
     }
     this.applySellerCatalogNames(sale, seller);
     await this.assertDiscountAndSaldo(sale, user.userId);
-    sale.status = SaleStatus.PENDING_PAYMENT;
+    const cobranza = String(dto.payload?.contacto?.tipoCobranza || '')
+      .trim()
+      .toUpperCase();
+    const esNomina = cobranza === 'NOMINA' || cobranza === 'NÓMINA';
+    const cobroInicial = this.paymentDueAmount(sale);
+    if (!esNomina && cobroInicial <= 0) {
+      throw new BadRequestException(
+        'Indica un anticipo o un primer pago para generar el expediente',
+      );
+    }
+    sale.status =
+      esNomina && cobroInicial <= 0
+        ? SaleStatus.PENDING_SIGNATURE
+        : SaleStatus.PENDING_PAYMENT;
     sale.draftExpiresAt = null;
     sale.titularName =
       dto.titularName?.trim() ||
