@@ -1306,6 +1306,19 @@ export class SalesService {
         dataBase64: file.dataBase64,
       });
     }
+    for (const key of ['documentos.inePdf', 'documentos.tarjetaPdf']) {
+      const file = values?.[key] as {
+        name?: string;
+        mime?: string;
+        dataBase64?: string;
+      } | undefined;
+      if (!file?.dataBase64?.trim()) continue;
+      writePath(payload, key, {
+        name: file.name || key,
+        mime: file.mime || 'application/pdf',
+        dataBase64: file.dataBase64,
+      });
+    }
     for (const key of requested) {
       if (savedFileKeys.has(key) || correctionFileTargets([key]).some((t) => t.saveKey !== key)) {
         continue;
@@ -1472,18 +1485,40 @@ export class SalesService {
       }
     }
 
+    const previousDrive = new Map<DocumentKind, string>();
+    for (const doc of sale.documents ?? []) {
+      const fileId = (doc.driveFileId || '').trim();
+      if (fileId) previousDrive.set(doc.kind, fileId);
+    }
     applyPayloadToSale(sale, payload as never);
+    const hasFreshFile = (kind: DocumentKind) =>
+      (sale.documents ?? []).some(
+        (doc) =>
+          doc.kind === kind &&
+          Boolean((doc.dataBase64 || '').trim()) &&
+          !(doc.driveFileId || '').trim(),
+      );
     const dropCombined = new Set<DocumentKind>();
-    if (savedFileKeys.has('documentos.ineFrente') || savedFileKeys.has('documentos.ineReverso')) {
+    if (
+      (savedFileKeys.has('documentos.ineFrente') ||
+        savedFileKeys.has('documentos.ineReverso')) &&
+      !hasFreshFile(DocumentKind.INE)
+    ) {
       dropCombined.add(DocumentKind.INE);
     }
     if (
-      savedFileKeys.has('documentos.tarjetaFrente') ||
-      savedFileKeys.has('documentos.tarjetaReverso')
+      (savedFileKeys.has('documentos.tarjetaFrente') ||
+        savedFileKeys.has('documentos.tarjetaReverso')) &&
+      !hasFreshFile(DocumentKind.TARJETA)
     ) {
       dropCombined.add(DocumentKind.TARJETA);
     }
+    const trashAfter: string[] = [];
     if (dropCombined.size) {
+      for (const kind of dropCombined) {
+        const fileId = previousDrive.get(kind);
+        if (fileId) trashAfter.push(fileId);
+      }
       sale.documents = (sale.documents ?? []).filter(
         (doc) => !dropCombined.has(doc.kind),
       );
@@ -1533,6 +1568,10 @@ export class SalesService {
       review,
     });
     sale.odooReceptionSynced = false;
+    await this.pushReplacedDocumentsToDrive(sale, previousDrive);
+    for (const fileId of trashAfter) {
+      await this.googleDrive.trashFile(fileId);
+    }
     const saved = await this.salesRepository.save(sale);
     const correctionChanges = diffChanges(
       beforeCorrection,
@@ -2787,6 +2826,120 @@ export class SalesService {
     });
     void this.syncReceptionToOdoo(sale.id).catch(() => undefined);
     return { id: sale.id, refreshed: true };
+  }
+
+  /** Sustituye en Drive los archivos que la corrección acaba de reemplazar. */
+  private async pushReplacedDocumentsToDrive(
+    sale: Sale,
+    previousDrive: Map<DocumentKind, string>,
+  ) {
+    if (!this.googleDrive.isEnabled()) return;
+    const pending = (sale.documents ?? []).filter(
+      (doc) =>
+        Boolean((doc.dataBase64 || '').trim()) && !(doc.driveFileId || '').trim(),
+    );
+    if (!pending.length) return;
+
+    let folderId = (sale.driveFolderId || '').trim();
+    if (!folderId) {
+      try {
+        const folder = await this.googleDrive.ensureSaleFolder({
+          folio: String(sale.id),
+          titularName: sale.titularName,
+          fecha: sale.fecha,
+        });
+        folderId = folder.id;
+        sale.driveFolderId = folder.id;
+        sale.driveFolderUrl = folder.webViewLink;
+        sale.driveFolderPath = folder.name;
+      } catch (error) {
+        this.logger.error(
+          `Venta #${sale.id}: no se abrió la carpeta de Drive: ${(error as Error).message}`,
+        );
+        throw new BadRequestException(
+          'No se pudo actualizar el archivo en Drive. Intenta de nuevo.',
+        );
+      }
+    }
+
+    for (const doc of pending) {
+      const raw = (doc.dataBase64 || '').trim();
+      const b64 = raw.includes(',') ? raw.split(',')[1]! : raw;
+      let buffer: Buffer;
+      try {
+        buffer = Buffer.from(b64, 'base64');
+      } catch {
+        buffer = Buffer.alloc(0);
+      }
+      if (!buffer.length) {
+        throw new BadRequestException(
+          'No se pudo leer un archivo de la corrección para Drive',
+        );
+      }
+      const fileName = this.correctionDriveFileName(sale.id, doc);
+      try {
+        const stored = await this.googleDrive.replaceSaleFile({
+          folderId,
+          fileName,
+          mime: doc.mime || 'application/octet-stream',
+          buffer,
+          existingFileId: previousDrive.get(doc.kind) || null,
+        });
+        doc.saleId = sale.id;
+        doc.driveFileId = stored.id;
+        doc.driveFileUrl = stored.url;
+        doc.name = stored.name || fileName;
+        if (
+          doc.kind !== DocumentKind.FIRMA &&
+          doc.kind !== DocumentKind.TICKET_PAGO
+        ) {
+          doc.dataBase64 = null;
+        }
+      } catch (error) {
+        this.logger.error(
+          `Venta #${sale.id}: no se reemplazó ${doc.kind} en Drive: ${(error as Error).message}`,
+        );
+        throw new BadRequestException(
+          'No se pudo actualizar el archivo en Drive. Intenta de nuevo.',
+        );
+      }
+    }
+  }
+
+  private correctionDriveFileName(saleId: number, doc: SaleDocument): string {
+    const labels: Partial<Record<DocumentKind, string>> = {
+      [DocumentKind.COMPROBANTE]: 'Comprobante',
+      [DocumentKind.CONSTANCIA_FISCAL]: 'ConstanciaFiscal',
+      [DocumentKind.TICKET_PAGO]: 'Ticket',
+      [DocumentKind.COMP_TRANSFERENCIA]: 'ComprobanteTransferencia',
+      [DocumentKind.FIRMA]: 'Firma',
+      [DocumentKind.RECIBO_NOMINA]: 'ReciboNomina',
+      [DocumentKind.BANORTE_DOM]: 'DomiciliacionBanorte',
+      [DocumentKind.INE]: 'INE-AmbosLados',
+      [DocumentKind.TARJETA]: 'TarjetaAmbosLados',
+      [DocumentKind.INE_FRENTE]: 'INE-Frente',
+      [DocumentKind.INE_REVERSO]: 'INE-Reverso',
+      [DocumentKind.TARJETA_FRENTE]: 'Tarjeta-Frente',
+      [DocumentKind.TARJETA_REVERSO]: 'Tarjeta-Reverso',
+    };
+    const label = labels[doc.kind] || doc.kind;
+    if (doc.kind === DocumentKind.INE || doc.kind === DocumentKind.TARJETA) {
+      return `${saleId}-${label}.pdf`;
+    }
+    const mime = (doc.mime || '').toLowerCase();
+    const fromName = (doc.name || '').split('.').pop() || '';
+    const ext = mime.includes('pdf')
+      ? 'pdf'
+      : mime.includes('png')
+        ? 'png'
+        : mime.includes('jpeg') || mime.includes('jpg')
+          ? 'jpg'
+          : mime.includes('webp')
+            ? 'webp'
+            : /^[a-z0-9]{1,5}$/i.test(fromName)
+              ? fromName.toLowerCase()
+              : 'bin';
+    return `${saleId}-${label}.${ext}`;
   }
 
   private pdfBuffer(dataBase64?: string | null): Buffer | null {
