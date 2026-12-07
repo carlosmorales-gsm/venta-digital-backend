@@ -145,7 +145,7 @@ export function fullName(p: {
   apellidoMaterno?: string;
   nombres?: string;
 }): string {
-  return [p.apellidoPaterno, p.apellidoMaterno, p.nombres]
+  return [p.nombres, p.apellidoPaterno, p.apellidoMaterno]
     .map((x) => s(x))
     .filter(Boolean)
     .join(' ');
@@ -174,7 +174,7 @@ export function saleToPublic(sale: Sale) {
     sellerName: sale.sellerName,
     status: sale.status,
     amount: Number(sale.amount) || 0,
-    titularName: sale.titularName,
+    titularName: (sale.holder ? fullName(sale.holder) : '') || sale.titularName,
     odooPartnerId: sale.odooPartnerId ?? null,
     odooSaleOrderId: sale.odooSaleOrderId ?? null,
     odooReceptionSynced: sale.odooReceptionSynced,

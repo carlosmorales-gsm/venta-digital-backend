@@ -941,7 +941,7 @@ export class SalesService {
         sellerName: s.sellerName,
         nombreJefeVentas: s.nombreJefeVentas ?? '',
         status: s.status,
-        titularName: s.titularName,
+        titularName: (s.holder ? fullName(s.holder) : '') || s.titularName,
         odooPartnerId: s.odooPartnerId ?? null,
         odooSaleOrderId: s.odooSaleOrderId ?? null,
         contrato: realContrato(s.contrato),
