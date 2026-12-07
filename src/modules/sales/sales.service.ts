@@ -1270,7 +1270,7 @@ export class SalesService {
     const fileTargets = correctionFileTargets(requested).map((target) => {
       if (
         target.saveKey === 'documentos.comprobanteTransferencia' &&
-        (sale.formaPago || '').trim().toUpperCase() === 'EFECTIVO'
+        (sale.formaPago || '').trim().toUpperCase() !== 'TRANSFERENCIA'
       ) {
         return { ...target, label: 'Comprobante de pago' };
       }
@@ -2293,7 +2293,6 @@ export class SalesService {
       sale.cambio = String(
         Number(Math.max(0, received - dueNum).toFixed(2)),
       );
-      this.assertPaymentProof(sale, dto, 'Adjunta el comprobante de pago');
     } else {
       sale.montoRecibido = '';
       sale.cambio = '';
@@ -2315,14 +2314,14 @@ export class SalesService {
       if (forma === 'CHEQUE') {
         sale.cuentaPago = '';
       }
-      if (forma === 'TRANSFERENCIA') {
-        this.assertPaymentProof(
-          sale,
-          dto,
-          'Adjunta el comprobante de transferencia',
-        );
-      }
     }
+    this.assertPaymentProof(
+      sale,
+      dto,
+      forma === 'TRANSFERENCIA'
+        ? 'Adjunta el comprobante de transferencia'
+        : 'Adjunta el comprobante de pago',
+    );
 
     this.recomputeSaldo(sale);
     const n = Number(String(sale.precioPlan).replace(/[^0-9.-]/g, ''));
