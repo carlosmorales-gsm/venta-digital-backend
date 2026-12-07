@@ -20,6 +20,8 @@ export class GoogleDriveService {
   private readonly logger = new Logger(GoogleDriveService.name);
   private drive: drive_v3.Drive | null = null;
   private folderId: string | null = null;
+  /** En pruebas, raíz real: carpeta `pruebas` dentro de GOOGLE_DRIVE_FOLDER_ID. */
+  private documentsRootId: string | null = null;
   private oauth2: OAuth2Client | null = null;
   private authMode: 'oauth' | 'service_account' | 'none' = 'none';
 
@@ -264,8 +266,26 @@ export class GoogleDriveService {
   }
 
   /**
-   * Ruta: raíz → AÑO → MES → DÍA → FOLIO-nombrecliente
+   * Producción: raíz configurada.
+   * Pruebas: raíz → pruebas → AÑO → MES → DÍA → FOLIO-nombrecliente
    */
+  private isPruebas(): boolean {
+    const env = (this.config.get<string>('NODE_ENV') ?? '').trim().toLowerCase();
+    return env !== 'production';
+  }
+
+  private async documentsRoot(): Promise<string> {
+    if (!this.drive || !this.folderId) {
+      throw new Error('Drive no configurado');
+    }
+    if (!this.isPruebas()) return this.folderId;
+    if (this.documentsRootId) return this.documentsRootId;
+    const folder = await this.findOrCreateFolder(this.folderId, 'pruebas');
+    this.documentsRootId = folder.id;
+    this.logger.log('Drive: ambiente de pruebas, documentos en la carpeta pruebas');
+    return folder.id;
+  }
+
   private async createSaleFolder(params: {
     folio: number | string;
     titularName: string | null;
@@ -278,7 +298,8 @@ export class GoogleDriveService {
     const client = this.sanitizeDriveName(params.titularName || 'Sin titular');
     const saleFolderName = `${params.folio}-${client}`;
 
-    const yearFolder = await this.findOrCreateFolder(this.folderId, year);
+    const rootId = await this.documentsRoot();
+    const yearFolder = await this.findOrCreateFolder(rootId, year);
     const monthFolder = await this.findOrCreateFolder(yearFolder.id, month);
     const dayFolder = await this.findOrCreateFolder(monthFolder.id, day);
     const saleFolder = await this.findOrCreateFolder(
@@ -291,9 +312,10 @@ export class GoogleDriveService {
       saleFolder.webViewLink ||
       `https://drive.google.com/drive/folders/${saleFolder.id}`;
 
+    const pathPrefix = this.isPruebas() ? 'pruebas/' : '';
     return {
       id: saleFolder.id,
-      name: `${year}/${month}/${day}/${saleFolderName}`,
+      name: `${pathPrefix}${year}/${month}/${day}/${saleFolderName}`,
       webViewLink,
     };
   }
@@ -436,8 +458,9 @@ export class GoogleDriveService {
   }
 
   /**
-   * Sustituye un PDF de la venta. Si ya hay archivo, conserva el id.
-   * Los duplicados del mismo nombre se van a la papelera.
+   * Sustituye un archivo de la venta. Conserva el id si ya existe.
+   * El nombre tiene que coincidir completo: `Comprobante` no puede
+   * agarrar `ComprobanteTransferencia`.
    */
   async replaceSaleFile(params: {
     folderId: string;
@@ -445,24 +468,51 @@ export class GoogleDriveService {
     mime: string;
     buffer: Buffer;
     existingFileId?: string | null;
+    legacyFileNames?: string[] | null;
+    blockedFileIds?: string[] | null;
   }): Promise<{ id: string; name: string; url: string | null }> {
     const mime = params.mime || 'application/pdf';
+    const blocked = new Set(
+      (params.blockedFileIds ?? []).map((id) => id.trim()).filter(Boolean),
+    );
     const existingId = (params.existingFileId || '').trim();
-    if (existingId) {
+    if (existingId && !blocked.has(existingId)) {
       try {
-        return await this.updateFileBuffer(existingId, mime, params.buffer);
+        const updated = await this.updateFileBuffer(existingId, mime, params.buffer);
+        return {
+          id: updated.id,
+          name: updated.name || params.fileName,
+          url: updated.url,
+        };
       } catch (e) {
         this.logger.warn(
           `Drive: no se pudo reemplazar ${existingId}: ${(e as Error).message}`,
         );
       }
     }
-    const hint = params.fileName.replace(/\.pdf$/i, '');
-    const found = await this.findSalePdfsInFolder(params.folderId, hint);
-    if (found.length) {
-      const [first, ...rest] = found;
+    const names = [params.fileName, ...(params.legacyFileNames ?? [])]
+      .map((name) => name.trim())
+      .filter(Boolean);
+    const exact: { id: string; name: string; url: string | null }[] = [];
+    const seen = new Set<string>();
+    for (const name of names) {
+      const found = await this.findSalePdfsInFolder(params.folderId, name);
+      for (const file of found) {
+        if (seen.has(file.id) || blocked.has(file.id)) continue;
+        if (file.name.trim().toLowerCase() !== name.toLowerCase()) continue;
+        seen.add(file.id);
+        exact.push(file);
+      }
+    }
+    if (exact.length) {
+      const [first, ...rest] = exact;
       const updated = await this.updateFileBuffer(first.id, mime, params.buffer);
-      for (const extra of rest) await this.trashFile(extra.id);
+      const sameName = first.name.trim().toLowerCase();
+      for (const extra of rest) {
+        if (extra.name.trim().toLowerCase() === sameName) {
+          await this.trashFile(extra.id);
+        }
+      }
       return {
         id: updated.id,
         name: updated.name || first.name,
@@ -572,7 +622,7 @@ export class GoogleDriveService {
     }[] = [];
 
     const entries: { key: string; label: string }[] = [
-      { key: 'comprobanteDomicilio', label: 'Comprobante' },
+      { key: 'comprobanteDomicilio', label: 'ComprobanteDomicilio' },
       { key: 'constanciaSituacionFiscal', label: 'ConstanciaFiscal' },
       { key: 'ticketPago', label: 'Ticket' },
       { key: 'comprobanteTransferencia', label: 'ComprobanteTransferencia' },
@@ -881,7 +931,8 @@ export class GoogleDriveService {
     if (!this.isEnabled() || !this.folderId) {
       throw new Error('Drive no habilitado o sin token OAuth');
     }
-    return this.uploadBuffer(this.folderId, fileName, mime, buffer);
+    const rootId = await this.documentsRoot();
+    return this.uploadBuffer(rootId, fileName, mime, buffer);
   }
 
   /** Busca un PDF de la venta en su carpeta de Drive. */

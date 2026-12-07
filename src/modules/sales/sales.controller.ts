@@ -266,7 +266,7 @@ export class SalesController {
     return this.salesService.signImageForRefresh(id, user);
   }
 
-  /** Regenera carátula y cartas y reemplaza los PDF en Drive. */
+  /** Regenera carátula y cartas, y restaura en Drive los archivos subidos. */
   @Post(':id/refresh-sign-documents')
   @Roles(UserType.MONITOR, UserType.ADMIN)
   refreshSignDocuments(

@@ -2809,6 +2809,7 @@ export class SalesService {
       'SolicitudCancelacionContrato',
       dto.solicitudCancelacionPdfs,
     );
+    await this.restoreUploadedDocuments(sale, folderId, docs);
 
     const actor = await this.usersRepository.findById(user.userId);
     const titular = sale.titularName?.trim() || 'sin titular';
@@ -2826,6 +2827,93 @@ export class SalesService {
     });
     void this.syncReceptionToOdoo(sale.id).catch(() => undefined);
     return { id: sale.id, refreshed: true };
+  }
+
+  /**
+   * Vuelve a dejar en Drive los archivos que se subieron (INE, domicilio,
+   * pago, etc.) con lo que está guardado ahora, incluidas las correcciones.
+   * No toca la carátula ni las cartas: esas se acaban de regenerar.
+   */
+  private async restoreUploadedDocuments(
+    sale: Sale,
+    folderId: string,
+    docs: SaleDocument[],
+  ) {
+    const uploaded = new Set<DocumentKind>([
+      DocumentKind.INE,
+      DocumentKind.INE_FRENTE,
+      DocumentKind.INE_REVERSO,
+      DocumentKind.TARJETA,
+      DocumentKind.TARJETA_FRENTE,
+      DocumentKind.TARJETA_REVERSO,
+      DocumentKind.COMPROBANTE,
+      DocumentKind.COMP_TRANSFERENCIA,
+      DocumentKind.CONSTANCIA_FISCAL,
+      DocumentKind.RECIBO_NOMINA,
+      DocumentKind.BANORTE_DOM,
+      DocumentKind.FIRMA,
+      DocumentKind.TICKET_PAGO,
+    ]);
+    const previousDrive = new Map<DocumentKind, string>();
+    for (const doc of docs) {
+      const fileId = (doc.driveFileId || '').trim();
+      if (fileId) previousDrive.set(doc.kind, fileId);
+    }
+    const idCount = new Map<string, number>();
+    for (const fileId of previousDrive.values()) {
+      idCount.set(fileId, (idCount.get(fileId) ?? 0) + 1);
+    }
+
+    for (const doc of docs) {
+      if (!uploaded.has(doc.kind)) continue;
+      let dataBase64 = (doc.dataBase64 || '').trim();
+      const ownId = (doc.driveFileId || '').trim();
+      const shared = Boolean(ownId) && (idCount.get(ownId) ?? 0) > 1;
+      if (!dataBase64 && ownId && !shared) {
+        const downloaded = await this.googleDrive.downloadFileBase64(ownId);
+        if (downloaded?.dataBase64?.trim()) {
+          dataBase64 = downloaded.dataBase64.trim();
+          if (downloaded.mime) doc.mime = downloaded.mime;
+        }
+      }
+      if (!dataBase64) continue;
+      const raw = dataBase64.includes(',')
+        ? dataBase64.split(',')[1]!
+        : dataBase64;
+      const buffer = Buffer.from(raw, 'base64');
+      if (!buffer.length) continue;
+      const fileName = this.correctionDriveFileName(sale.id, doc);
+      try {
+        const stored = await this.googleDrive.replaceSaleFile({
+          folderId,
+          fileName,
+          mime: doc.mime || 'application/octet-stream',
+          buffer,
+          existingFileId: this.correctionDriveFileId(doc.kind, previousDrive),
+          legacyFileNames: this.correctionDriveLegacyNames(sale.id, doc),
+          blockedFileIds: this.correctionDriveBlockedIds(doc.kind, previousDrive),
+        });
+        doc.saleId = sale.id;
+        doc.driveFileId = stored.id;
+        doc.driveFileUrl = stored.url;
+        doc.name = stored.name || fileName;
+        if (
+          doc.kind !== DocumentKind.FIRMA &&
+          doc.kind !== DocumentKind.TICKET_PAGO
+        ) {
+          doc.dataBase64 = null;
+        }
+        await this.salesRepository.saveDocument(doc);
+        previousDrive.set(doc.kind, stored.id);
+      } catch (error) {
+        this.logger.error(
+          `Venta #${sale.id}: no se restauró ${doc.kind} en Drive: ${(error as Error).message}`,
+        );
+        throw new BadRequestException(
+          'No se pudieron restaurar los archivos en Drive. Intenta de nuevo.',
+        );
+      }
+    }
   }
 
   /** Sustituye en Drive los archivos que la corrección acaba de reemplazar. */
@@ -2883,7 +2971,9 @@ export class SalesService {
           fileName,
           mime: doc.mime || 'application/octet-stream',
           buffer,
-          existingFileId: previousDrive.get(doc.kind) || null,
+          existingFileId: this.correctionDriveFileId(doc.kind, previousDrive),
+          legacyFileNames: this.correctionDriveLegacyNames(sale.id, doc),
+          blockedFileIds: this.correctionDriveBlockedIds(doc.kind, previousDrive),
         });
         doc.saleId = sale.id;
         doc.driveFileId = stored.id;
@@ -2908,7 +2998,7 @@ export class SalesService {
 
   private correctionDriveFileName(saleId: number, doc: SaleDocument): string {
     const labels: Partial<Record<DocumentKind, string>> = {
-      [DocumentKind.COMPROBANTE]: 'Comprobante',
+      [DocumentKind.COMPROBANTE]: 'ComprobanteDomicilio',
       [DocumentKind.CONSTANCIA_FISCAL]: 'ConstanciaFiscal',
       [DocumentKind.TICKET_PAGO]: 'Ticket',
       [DocumentKind.COMP_TRANSFERENCIA]: 'ComprobanteTransferencia',
@@ -2940,6 +3030,43 @@ export class SalesService {
               ? fromName.toLowerCase()
               : 'bin';
     return `${saleId}-${label}.${ext}`;
+  }
+
+  /** El id anterior solo se reutiliza si no pertenece a otro documento. */
+  private correctionDriveFileId(
+    kind: DocumentKind,
+    previousDrive: Map<DocumentKind, string>,
+  ): string | null {
+    const fileId = (previousDrive.get(kind) || '').trim();
+    if (!fileId) return null;
+    for (const [otherKind, otherId] of previousDrive) {
+      if (otherKind !== kind && otherId === fileId) return null;
+    }
+    return fileId;
+  }
+
+  /** Ids de otros documentos: no se pueden pisar al subir este. */
+  private correctionDriveBlockedIds(
+    kind: DocumentKind,
+    previousDrive: Map<DocumentKind, string>,
+  ): string[] {
+    const blocked: string[] = [];
+    for (const [otherKind, otherId] of previousDrive) {
+      const fileId = (otherId || '').trim();
+      if (otherKind !== kind && fileId) blocked.push(fileId);
+    }
+    return blocked;
+  }
+
+  /** Nombre con el que se subió el domicilio antes de separarlo del de pago. */
+  private correctionDriveLegacyNames(saleId: number, doc: SaleDocument): string[] {
+    if (doc.kind !== DocumentKind.COMPROBANTE) return [];
+    const current = this.correctionDriveFileName(saleId, doc);
+    const legacy = current.replace(
+      '-ComprobanteDomicilio.',
+      '-Comprobante.',
+    );
+    return legacy === current ? [] : [legacy];
   }
 
   private pdfBuffer(dataBase64?: string | null): Buffer | null {
