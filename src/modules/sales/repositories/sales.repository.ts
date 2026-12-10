@@ -350,7 +350,6 @@ export class SalesRepository {
   findForConciliation(): Promise<Sale[]> {
     return this.repo.find({
       where: { status: In(CONCILIATION_STATUSES) },
-      relations: { holder: true },
       order: { updatedAt: 'DESC' },
     });
   }
