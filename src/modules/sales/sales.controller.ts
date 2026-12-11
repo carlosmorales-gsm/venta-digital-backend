@@ -79,6 +79,22 @@ export class SalesController {
     });
   }
 
+  /** Indicadores de Inicio. La ruta va antes de :id para no tratar "dashboard" como folio. */
+  @Get('dashboard')
+  @Roles(UserType.ADMIN)
+  dashboard(
+    @CurrentUser() user: AuthUserPayload,
+    @Query('dateFrom') dateFrom?: string,
+    @Query('dateTo') dateTo?: string,
+    @Query('timeZone') timeZone?: string,
+  ) {
+    return this.salesService.dashboard(user.userId, {
+      dateFrom,
+      dateTo,
+      timeZone,
+    });
+  }
+
   /** Busca ventas de cualquier vendedor para precargar titular / contactos. */
   @Get('reuse')
   @Roles(UserType.VENDEDOR)

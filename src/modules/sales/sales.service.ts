@@ -11,6 +11,7 @@ import { Sale } from './entities/sale.entity';
 import { SaleDocument } from './entities/sale-document.entity';
 import { AuthUserPayload } from '../../common/decorators/current-user.decorator';
 import { UserType } from '../../common/enums/user-type.enum';
+import { PermissionCode } from '../../common/constants/permissions.constants';
 import { GoogleDriveService } from './google-drive.service';
 import { TicketNotificationService } from '../notifications/ticket-notification.service';
 import {
@@ -908,11 +909,24 @@ export class SalesService {
   }
 
   /** Indicadores del inicio. No incluye borradores. */
-  async dashboard(filter?: {
-    dateFrom?: string;
-    dateTo?: string;
-    timeZone?: string;
-  }) {
+  async dashboard(
+    userId: number,
+    filter?: {
+      dateFrom?: string;
+      dateTo?: string;
+      timeZone?: string;
+    },
+  ) {
+    const actor = await this.usersRepository.findActiveByIdWithPermissions(userId);
+    const codes = (actor?.userPermissions ?? [])
+      .map((row) => row.permission?.code)
+      .filter((code): code is string => Boolean(code));
+    if (
+      actor?.type !== UserType.ADMIN ||
+      !codes.includes(PermissionCode.DASHBOARD_VER)
+    ) {
+      throw new ForbiddenException('No tiene permisos suficientes');
+    }
     await this.purgeExpired();
     const zone = filter?.timeZone?.trim() || 'America/Mexico_City';
     const range = sellerListRange(filter?.dateFrom, filter?.dateTo, zone);
@@ -2380,13 +2394,13 @@ export class SalesService {
       if (forma === 'CHEQUE') {
         sale.cuentaPago = '';
       }
-      if (forma === 'TRANSFERENCIA') {
-        this.assertPaymentProof(
-          sale,
-          dto,
-          'Adjunta el comprobante de transferencia',
-        );
-      }
+      this.assertPaymentProof(
+        sale,
+        dto,
+        forma === 'TRANSFERENCIA'
+          ? 'Adjunta el comprobante de transferencia'
+          : 'Adjunta el comprobante de pago',
+      );
     }
 
     this.recomputeSaldo(sale);
@@ -2434,7 +2448,7 @@ export class SalesService {
             ticket.name = uploaded.fileName || ticket.name;
             sale.driveFolderId = uploaded.folderId;
             sale.driveFolderUrl = uploaded.folderUrl;
-            sale.driveFolderPath = uploaded.folderName;
+            sale.driveFolderPath = uploaded.folderName || sale.driveFolderPath;
             ticketPdfLink = uploaded.downloadUrl;
           }
         } catch (e) {
@@ -2750,6 +2764,28 @@ export class SalesService {
     };
   }
 
+  /**
+   * Carpeta guardada del expediente. Si ese id ya no está en Drive, crea otra.
+   */
+  private async useSaleDriveFolder(sale: Sale): Promise<string> {
+    const previousId = (sale.driveFolderId || '').trim();
+    const folder = await this.googleDrive.resolveSaleFolder({
+      folio: String(sale.id),
+      titularName: sale.titularName,
+      fecha: sale.fecha,
+      existingFolderId: sale.driveFolderId,
+      existingFolderPath: sale.driveFolderPath,
+      existingFolderUrl: sale.driveFolderUrl,
+    });
+    if (folder.id !== previousId) {
+      sale.driveFolderId = folder.id;
+      sale.driveFolderUrl = folder.webViewLink;
+      sale.driveFolderPath = folder.name || sale.driveFolderPath;
+      await this.salesRepository.saveWithoutDocuments(sale);
+    }
+    return folder.id;
+  }
+
   /** Mesa de control vuelve a generar los documentos a firmar y reemplaza los de Drive. */
   async refreshSignDocuments(
     id: number,
@@ -2778,19 +2814,7 @@ export class SalesService {
       throw new BadRequestException('No se generó la carátula');
     }
 
-    let folderId = (sale.driveFolderId || '').trim();
-    if (!folderId) {
-      const folder = await this.googleDrive.ensureSaleFolder({
-        folio: String(sale.id),
-        titularName: sale.titularName,
-        fecha: sale.fecha,
-      });
-      folderId = folder.id;
-      sale.driveFolderId = folder.id;
-      sale.driveFolderUrl = folder.webViewLink;
-      sale.driveFolderPath = folder.name;
-      await this.salesRepository.saveWithoutDocuments(sale);
-    }
+    const folderId = await this.useSaleDriveFolder(sale);
 
     const docs = sale.documents ?? [];
     sale.documents = docs;
@@ -2993,26 +3017,16 @@ export class SalesService {
     );
     if (!pending.length) return;
 
-    let folderId = (sale.driveFolderId || '').trim();
-    if (!folderId) {
-      try {
-        const folder = await this.googleDrive.ensureSaleFolder({
-          folio: String(sale.id),
-          titularName: sale.titularName,
-          fecha: sale.fecha,
-        });
-        folderId = folder.id;
-        sale.driveFolderId = folder.id;
-        sale.driveFolderUrl = folder.webViewLink;
-        sale.driveFolderPath = folder.name;
-      } catch (error) {
-        this.logger.error(
-          `Venta #${sale.id}: no se abrió la carpeta de Drive: ${(error as Error).message}`,
-        );
-        throw new BadRequestException(
-          'No se pudo actualizar el archivo en Drive. Intenta de nuevo.',
-        );
-      }
+    let folderId = '';
+    try {
+      folderId = await this.useSaleDriveFolder(sale);
+    } catch (error) {
+      this.logger.error(
+        `Venta #${sale.id}: no se abrió la carpeta de Drive: ${(error as Error).message}`,
+      );
+      throw new BadRequestException(
+        'No se pudo actualizar el archivo en Drive. Intenta de nuevo.',
+      );
     }
 
     for (const doc of pending) {
@@ -3261,19 +3275,7 @@ export class SalesService {
       throw new BadRequestException('Drive no está configurado');
     }
 
-    let folderId = (sale.driveFolderId || '').trim();
-    if (!folderId) {
-      const folder = await this.googleDrive.ensureSaleFolder({
-        folio: String(sale.id),
-        titularName: sale.titularName,
-        fecha: sale.fecha,
-      });
-      folderId = folder.id;
-      sale.driveFolderId = folder.id;
-      sale.driveFolderUrl = folder.webViewLink;
-      sale.driveFolderPath = folder.name;
-      await this.salesRepository.saveWithoutDocuments(sale);
-    }
+    const folderId = await this.useSaleDriveFolder(sale);
 
     const docs = sale.documents ?? [];
     sale.documents = docs;
@@ -3693,6 +3695,9 @@ export class SalesService {
           saleId: sale.id,
           titularName: sale.titularName,
           fecha: sale.fecha,
+          existingFolderId: sale.driveFolderId,
+          existingFolderPath: sale.driveFolderPath,
+          existingFolderUrl: sale.driveFolderUrl,
           documentos: documentosPayload,
           caratulaPdf: dto.caratulaPdf ?? null,
           cartaFacturaPdf: dto.cartaFacturaPdf ?? null,
@@ -3793,7 +3798,7 @@ export class SalesService {
         sale.documents = docs;
         sale.driveFolderId = driveInfo.folderId;
         sale.driveFolderUrl = driveInfo.folderUrl;
-        sale.driveFolderPath = driveInfo.folderName;
+        sale.driveFolderPath = driveInfo.folderName || sale.driveFolderPath;
         sale.status = this.signedStatusFor(sale);
         await this.salesRepository.save(sale);
         this.logger.log(

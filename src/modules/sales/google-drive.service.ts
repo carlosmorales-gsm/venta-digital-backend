@@ -371,19 +371,17 @@ export class GoogleDriveService {
     });
     if (!buffer) return null;
 
-    let folderId = (params.existingFolderId || '').trim();
-    let folderName = (params.existingFolderPath || '').trim();
-    let folderUrl = params.existingFolderUrl || null;
-    if (!folderId) {
-      const folder = await this.createSaleFolder({
-        folio: String(params.saleId),
-        titularName: params.titularName,
-        fecha: params.fecha,
-      });
-      folderId = folder.id;
-      folderName = folder.name;
-      folderUrl = folder.webViewLink;
-    }
+    const folder = await this.resolveSaleFolder({
+      folio: String(params.saleId),
+      titularName: params.titularName,
+      fecha: params.fecha,
+      existingFolderId: params.existingFolderId,
+      existingFolderPath: params.existingFolderPath,
+      existingFolderUrl: params.existingFolderUrl,
+    });
+    const folderId = folder.id;
+    const folderName = folder.name;
+    const folderUrl = folder.webViewLink;
 
     const name = params.fileName.endsWith('.pdf')
       ? params.fileName
@@ -397,7 +395,7 @@ export class GoogleDriveService {
     await this.shareAnyoneReader(uploaded.id);
     return {
       folderId,
-      folderName: folderName || name,
+      folderName,
       folderUrl:
         folderUrl || `https://drive.google.com/drive/folders/${folderId}`,
       fileId: uploaded.id,
@@ -440,6 +438,67 @@ export class GoogleDriveService {
     fecha?: string | Date | null;
   }) {
     return this.createSaleFolder(params);
+  }
+
+  /**
+   * Carpeta ya guardada en el expediente, o una nueva si esa ya no existe.
+   * Un cambio de titular no abre otra mientras el id siga en Drive.
+   */
+  async resolveSaleFolder(params: {
+    folio: number | string;
+    titularName: string | null;
+    fecha?: string | Date | null;
+    existingFolderId?: string | null;
+    existingFolderPath?: string | null;
+    existingFolderUrl?: string | null;
+  }) {
+    const existingId = (params.existingFolderId || '').trim();
+    if (existingId && (await this.saleFolderStillThere(existingId))) {
+      const path = (params.existingFolderPath || '').trim();
+      const url = (params.existingFolderUrl || '').trim();
+      return {
+        id: existingId,
+        name: path,
+        webViewLink: url || `https://drive.google.com/drive/folders/${existingId}`,
+      };
+    }
+    if (existingId) {
+      this.logger.warn(
+        `Drive: la carpeta ${existingId} ya no existe; se crea otra para el folio ${params.folio}`,
+      );
+    }
+    return this.createSaleFolder(params);
+  }
+
+  /** El id responde y la carpeta no está en la papelera. */
+  private async saleFolderStillThere(folderId: string): Promise<boolean> {
+    if (!this.drive) return false;
+    try {
+      const res = await this.drive.files.get({
+        fileId: folderId,
+        fields: 'id, trashed, mimeType',
+        supportsAllDrives: true,
+      });
+      if (res.data.trashed) return false;
+      if (
+        res.data.mimeType &&
+        res.data.mimeType !== 'application/vnd.google-apps.folder'
+      ) {
+        return false;
+      }
+      return Boolean(res.data.id);
+    } catch (error) {
+      const status = Number(
+        (error as { code?: number | string }).code ??
+          (error as { response?: { status?: number | string } }).response
+            ?.status,
+      );
+      if (status === 404) return false;
+      this.logger.warn(
+        `Drive: no se pudo comprobar la carpeta ${folderId}: ${(error as Error).message}`,
+      );
+      return true;
+    }
   }
 
   async trashFile(fileId: string): Promise<void> {
@@ -557,8 +616,10 @@ export class GoogleDriveService {
   }
 
   /**
-   * Crea carpeta por venta y sube los documentos. INE y tarjeta se
-   * guardan solo como el PDF de ambos lados.
+   * Sube los documentos de la firma. INE y tarjeta se guardan solo
+   * como el PDF de ambos lados.
+   * Si el expediente ya tiene carpeta, se usa ese id. El nombre del
+   * titular no abre otra carpeta.
    * El caller (signSale) falla el flujo si esta subida no es exitosa.
    */
   async uploadSaleDocuments(params: {
@@ -566,6 +627,9 @@ export class GoogleDriveService {
     titularName: string | null;
     /** Fecha del contrato (YYYY-MM-DD); define carpeta AÑO/MES/DÍA. */
     fecha?: string | null;
+    existingFolderId?: string | null;
+    existingFolderPath?: string | null;
+    existingFolderUrl?: string | null;
     documentos: Record<string, unknown>;
     /** Vista previa del contrato generada en el front (opcional). */
     caratulaPdf?: DriveAttachment | null;
@@ -593,6 +657,9 @@ export class GoogleDriveService {
       saleId,
       titularName,
       fecha,
+      existingFolderId,
+      existingFolderPath,
+      existingFolderUrl,
       documentos,
       caratulaPdf,
       cartaFacturaPdf,
@@ -609,10 +676,13 @@ export class GoogleDriveService {
       inePdf,
     } = params;
     const folio = String(saleId);
-    const folder = await this.createSaleFolder({
+    const folder = await this.resolveSaleFolder({
       folio,
       titularName,
       fecha,
+      existingFolderId,
+      existingFolderPath,
+      existingFolderUrl,
     });
     const files: {
       key: string;
