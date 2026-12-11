@@ -69,6 +69,12 @@ export class IntegrationsController {
     return this.salesService.rejectFromOdoo(id, dto.reason);
   }
 
+  /** Datos marcados para corregir, sin los archivos de la venta. */
+  @Get('sales/:id/correction')
+  correctionFields(@Param('id', ParseIntPipe) id: number) {
+    return this.salesService.getCorrectionFieldsForOdoo(id);
+  }
+
   /** Marca campos o documentos para que el vendedor los corrija. */
   @Patch('sales/:id/correction')
   requestCorrection(
@@ -92,6 +98,12 @@ export class IntegrationsController {
   @Patch('sales/:id/correction-review/reject')
   rejectCorrectionReview(@Param('id', ParseIntPipe) id: number) {
     return this.salesService.rejectCorrectionReview(id);
+  }
+
+  /** Quita la corrección y regresa la venta al estatus anterior. */
+  @Patch('sales/:id/correction/cancel')
+  cancelCorrection(@Param('id', ParseIntPipe) id: number) {
+    return this.salesService.cancelCorrectionFromOdoo(id);
   }
 
   /** Desvincula la cotización Odoo sin cancelar la venta digital. */

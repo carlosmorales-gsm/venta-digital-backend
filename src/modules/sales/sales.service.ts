@@ -1252,6 +1252,71 @@ export class SalesService {
     };
   }
 
+  /** Datos que Mesa pidió corregir, sin cargar archivos. */
+  async getCorrectionFieldsForOdoo(id: number) {
+    const sale = await this.salesRepository.findById(id);
+    if (!sale) throw new NotFoundException('Venta no encontrada');
+    const request = parseCorrectionRequest(sale.correctionRequest);
+    return {
+      fields: request.fields,
+      formaPago: (sale.formaPago || '').trim(),
+    };
+  }
+
+  /**
+   * Cancela la corrección antes de que el vendedor reenvíe.
+   * La venta vuelve al estatus en el que estaba.
+   */
+  async cancelCorrectionFromOdoo(id: number) {
+    const sale = await this.salesRepository.findById(id);
+    if (!sale) throw new NotFoundException('Venta no encontrada');
+    if (sale.status !== SaleStatus.PENDING_CORRECTION) {
+      throw new BadRequestException(
+        'Esta venta ya no está por corregir. Si el vendedor ya reenvió los datos, hay que aceptarlos o rechazarlos',
+      );
+    }
+    const request = parseCorrectionRequest(sale.correctionRequest);
+    const next = Object.values(SaleStatus).includes(request.returnStatus as SaleStatus)
+      ? (request.returnStatus as SaleStatus)
+      : SaleStatus.PENDING_VALIDATION;
+    const returnStatus =
+      next === SaleStatus.PENDING_CORRECTION ||
+        next === SaleStatus.PENDING_CORRECTION_REVIEW
+        ? SaleStatus.PENDING_VALIDATION
+        : next;
+    const backupStatus = sale.status;
+    const backupRequest = sale.correctionRequest;
+    sale.status = returnStatus;
+    sale.correctionRequest = '';
+    sale.odooReceptionSynced = false;
+    await this.salesRepository.saveWithoutDocuments(sale);
+    const synced = await this.syncReceptionToOdoo(sale.id);
+    if (!synced.synced) {
+      sale.status = backupStatus;
+      sale.correctionRequest = backupRequest;
+      sale.odooReceptionSynced = false;
+      await this.salesRepository.saveWithoutDocuments(sale);
+      throw new ServiceUnavailableException(
+        synced.error || 'No se pudo actualizar el expediente en Odoo',
+      );
+    }
+    const titular =
+      sale.titularName || (sale.holder ? fullName(sale.holder) : '') || 'sin titular';
+    await this.auditService.record({
+      actor: {
+        userId: null,
+        fullName: 'Odoo (Mesa de Control)',
+        type: 'INTEGRATION',
+      },
+      action: AuditAction.UPDATE,
+      entityType: AuditEntityType.SALE,
+      entityId: sale.id,
+      summary: `Mesa de Control canceló la corrección de la venta #${sale.id} (${titular})`,
+      details: { kind: 'note', estatus: returnStatus },
+    });
+    return { id: sale.id, status: sale.status };
+  }
+
   /** El vendedor guarda los datos marcados y la venta vuelve a su estatus anterior. */
   async submitSellerCorrection(
     id: number,
