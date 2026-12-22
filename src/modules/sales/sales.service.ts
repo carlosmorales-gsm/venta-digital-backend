@@ -595,11 +595,22 @@ export class SalesService {
       assertMxPhone(
         payload.derechohabientes?.titularSustituto?.celular,
         'Celular del titular sustituto',
+        true,
       );
-      const people = payload.beneficiarios ?? [];
-      people.forEach((b, i) => {
-        assertMxPhone(b?.celular, `Celular del beneficiario ${i + 1}`);
-      });
+      const funepetPhones =
+        String(payload.meta?.tipoVenta || '').trim().toUpperCase() === 'FUNEPET';
+      if (!funepetPhones) {
+        const people = payload.beneficiarios ?? [];
+        people.forEach((b, i) => {
+          const hasName = Boolean(
+            b?.nombres?.trim() ||
+              b?.apellidoPaterno?.trim() ||
+              b?.apellidoMaterno?.trim(),
+          );
+          if (i !== 0 && !hasName) return;
+          assertMxPhone(b?.celular, `Celular del beneficiario ${i + 1}`, true);
+        });
+      }
     } catch (e) {
       throw new BadRequestException((e as Error).message);
     }
